@@ -3,6 +3,7 @@ name: Security Tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   security-tests:
