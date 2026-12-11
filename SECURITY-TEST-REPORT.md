@@ -6,7 +6,7 @@ This project is a **QA Security Playground** designed to demonstrate practical s
 
 The security test suite is implemented using **Playwright** and covers common web application security scenarios.
 
-The project currently contains **58 automated security tests** covering:
+The project currently contains **67 automated security tests** covering:
 
 * IDOR / Broken Access Control
 * Rate Limit
@@ -17,6 +17,7 @@ The project currently contains **58 automated security tests** covering:
 * Mass Assignment
 * Sensitive Data Exposure
 * Role-based Access Control / Privilege Escalation
+* Nested Object References (cross-user IDOR)
 * Error Handling (generic 500 responses)
 
 Allure is used to generate a visual test report from the Playwright execution results.
@@ -33,9 +34,10 @@ Allure is used to generate a visual test report from the Playwright execution re
 | Race Condition               |          3 | PASS        |
 | Mass Assignment              |          9 | PASS        |
 | Sensitive Data Exposure      |          9 | PASS        |
-| RBAC / Privilege Escalation  |          5 | PASS        |
+| RBAC / Privilege Escalation  |          7 | PASS        |
+| Nested Object References     |          7 | PASS        |
 | Findings error handling      |          1 | PASS        |
-| **Total**                    |     **58** | **58 PASS** |
+| **Total**                    |     **67** | **67 PASS** |
 
 ---
 
@@ -465,6 +467,7 @@ tests/
     ├── open-redirect.spec.ts
     ├── race-condition.spec.ts
     ├── mass-assignment.spec.ts
+    ├── nested-idor.spec.ts
     ├── rbac.spec.ts
     ├── sensitive-data-exposure.spec.ts
     └── finding.spec.ts
@@ -561,14 +564,14 @@ Generated Allure artifacts are excluded from version control. In CI the report i
 
 ### Visual Evidence
 
-Screenshots taken from the Allure report generated for the run in section 14
-(58 tests, 100% pass rate, 10 suites).
+Screenshots taken from the Allure report generated for the run in section 15
+(67 tests, 100% pass rate, 11 suites).
 
 **Overview**
 
 ![Allure overview](docs/screenshots/allure-overview.png)
 
-**Suites** (one per security area; 58 passed, 0 failed, 0 broken, 0 skipped)
+**Suites** (one per security area; 67 passed, 0 failed, 0 broken, 0 skipped)
 
 ![Allure suites](docs/screenshots/allure-suites.png)
 
@@ -727,6 +730,22 @@ tests/security/rbac.spec.ts
 | Admin user                                        | 200, no password fields in any row |
 | Valid session for a deleted user                  |  401, "User not found" |
 | Mass-assign `isAdmin: true`, then call admin API  |   403, DB `isAdmin` false |
+| Admin downgraded in DB, same issued session reused |                     403 |
+| User upgraded in DB, same issued session reused   |                     200 |
+
+### Role Changes on Issued Sessions
+
+The two role-change tests issue one session and send it before and after
+`isAdmin` is changed in the database. Because the cookie is identical, a
+change in the response can only come from the role lookup. This guards
+against a future optimization that puts the role inside the token or caches
+it per session, which would let a downgraded admin keep access until the
+token expires.
+
+Controlled experiment: the admin route was temporarily changed to cache
+`isAdmin` per session cookie. Both role-change tests failed (the downgraded
+admin received `200` instead of `403`), while the five older RBAC tests still
+passed. The change was reverted, and all 7 RBAC tests passed again.
 
 ### Test Isolation
 
@@ -734,7 +753,7 @@ Each test creates a regular user and an admin user with unique IDs and deletes
 them afterward. Sessions are signed directly, so the per-email login rate limit
 is not consumed.
 
-**Result:** 5/5 tests passed.
+**Result:** 7/7 tests passed.
 
 ## Known Limitations
 
@@ -742,37 +761,104 @@ is not consumed.
 
 ---
 
-# 14. Security Test Results
+# 14. Nested Object References (Cross-User IDOR)
+
+## Vulnerability
+
+A nested route such as `/api/users/{userId}/orders/{orderId}` needs two
+authorization checks: the parent must belong to the session user, and the
+child must belong to the parent. When only the parent is checked, an attacker
+can place another user's child ID under their own parent ID.
+
+### Attack Scenario
+
+Order #1 belongs to Alice. Bob is authenticated and requests it under his own
+user ID, so the parent check passes:
+
+```http
+GET /api/users/test-bob/orders/1
+Cookie: qa_session=<Bob's signed session>
+```
+
+### Vulnerable Behavior
+
+```text
+path userId == session user  → passes (test-bob)
+order looked up by orderId   → Order #1 (Alice)
+                             → HTTP 200 with Alice's order
+```
+
+### Security Fix
+
+The order lookup is scoped to the parent:
+
+```text
+Order.where({ id: orderId, userId })
+```
+
+An order that exists but belongs to another user is now handled exactly like
+a missing order: HTTP 404 with the same body. This also stops sequential
+order IDs from revealing which orders exist.
+
+### Expected Security Behavior
+
+| Scenario                                          |                 Expected |
+| ------------------------------------------------- | -----------------------: |
+| Alice reads her own order under her own path      |                      200 |
+| Bob nests Alice's order under his own user ID     |                      404 |
+| Foreign order vs. missing order under own path    | identical status and body |
+| Bob uses Alice's user ID as the parent            |                      403 |
+| Bob reads his own order under Alice's user ID     |                      403 |
+| Missing session                                   |                      401 |
+| Invalid order ID                                  |                      400 |
+
+### Automated Test
+
+```text
+tests/security/nested-idor.spec.ts
+```
+
+The route was first written and run locally in its vulnerable form: two
+tests failed (expected 404, received 200). After the fix all 7 tests passed.
+See [docs/idor-regression-proof.md](docs/idor-regression-proof.md).
+
+Result:
+
+**7 passed**
+
+---
+
+# 15. Security Test Results
 
 The complete automated security test suite currently contains:
 
-**58 security tests**
+**67 security tests**
 
 Latest confirmed execution:
 
 ```text
-Running 58 tests using 6 workers
+Running 67 tests using 5 workers
 
-58 passed (19.4s)
+67 passed (7.6s)
 0 failed
 ```
 
 Execution time:
 
 ```text
-19.4s
+7.6s
 ```
 
-Run date: 2026-10-19, against a freshly started local Next.js dev server and
+Run date: 2026-12-11, against a local Next.js dev server and
 seeded PostgreSQL database. The visual evidence for this run is in section 10.
 
 ### Final Result
 
-**58/58 security tests passed**
+**67/67 security tests passed**
 
 ---
 
-# 15. CI/CD Integration
+# 16. CI/CD Integration
 
 The security test suite is integrated into GitHub Actions.
 
@@ -787,7 +873,7 @@ The CI pipeline performs:
 7. Seed deterministic test data
 8. Start the application
 9. Probe API routes (unauthenticated requests must return `401`)
-10. Execute security tests (`npx playwright test`, 58 tests)
+10. Execute security tests (`npx playwright test`, 67 tests)
 11. Generate the Allure report
 12. Upload the report as the `allure-security-report` artifact
 
@@ -795,7 +881,7 @@ The pipeline is intended to function as a security regression gate so that secur
 
 ---
 
-# 16. Current Coverage
+# 17. Current Coverage
 
 Current implemented security scenarios:
 
@@ -817,10 +903,12 @@ Current implemented security scenarios:
 | Session Revocation (logout)  | Implemented |
 | Persistent Login Rate Limit  | Implemented |
 | RBAC / Privilege Escalation  | Implemented |
+| Role Change on Issued Sessions | Implemented |
+| Nested Object References     | Remediated  |
 
 ---
 
-# 17. Future Improvements
+# 18. Future Improvements
 
 Planned improvements include:
 
@@ -834,7 +922,7 @@ Planned improvements include:
 
 ---
 
-# 18. Conclusion
+# 19. Conclusion
 
 The QA Security Playground demonstrates an end-to-end security testing workflow:
 
@@ -860,6 +948,6 @@ Integrate With CI/CD
 
 The current implementation successfully validates:
 
-**58 automated security tests with 0 failures.**
+**67 automated security tests with 0 failures.**
 
 The project is intentionally designed as a learning and portfolio environment rather than a production security platform.
