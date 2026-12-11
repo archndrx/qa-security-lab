@@ -45,7 +45,7 @@ npm run dev                   # http://localhost:3000
 In a second terminal, with the app running:
 
 ```bash
-npm test                      # 58 Playwright security tests
+npm test                      # 67 Playwright security tests
 npm run allure:generate       # build allure-report/
 npm run allure:serve          # http://localhost:8080
 ```
@@ -59,13 +59,13 @@ The interactive IDOR challenge is at `http://localhost:3000/challenges/idor`.
 
 | Metric            | Value                                   |
 | ----------------- | --------------------------------------- |
-| Total tests       | **58**                                  |
-| Passed / Failed   | **58 / 0**                              |
-| Duration          | 19.4s (6 workers, Chromium/API context) |
-| Last verified run | 2026-10-19                              |
+| Total tests       | **67**                                  |
+| Passed / Failed   | **67 / 0**                              |
+| Duration          | 7.6s (5 workers, Chromium/API context)  |
+| Last verified run | 2026-12-11                              |
 | CI                | GitHub Actions, Allure report uploaded as an artifact |
 
-Allure overview (58 tests, 100% pass rate, one suite per security area):
+Allure overview (67 tests, 100% pass rate, one suite per security area):
 
 ![Allure overview](docs/screenshots/allure-overview.png)
 
@@ -81,8 +81,8 @@ Full written analysis of every scenario: [SECURITY-TEST-REPORT.md](SECURITY-TEST
 
 Supporting documentation:
 
-* [Security test cases](docs/test-cases.md): 24 traceable test cases mapped to automated tests
-* [IDOR regression proof](docs/idor-regression-proof.md): experiment showing the test suite detects a removed ownership check
+* [Security test cases](docs/test-cases.md): 54 traceable test cases mapped to automated tests
+* [IDOR regression proof](docs/idor-regression-proof.md): experiments showing the test suite detects a removed ownership check and an unscoped nested lookup
 
 To get the Allure report from CI, open the latest **Security Tests** workflow run and download the `allure-security-report` artifact (kept 14 days).
 
@@ -395,6 +395,10 @@ Automated coverage includes:
 * Admin can list users, and no row exposes `password` or `passwordHash`
 * A valid session for a deleted user is rejected (`401`, "User not found")
 * Mass-assignment of `isAdmin` via the profile endpoint does not grant admin access (verified in the database)
+* Role downgrade: an admin's **already issued** session gets `403` as soon as `isAdmin` is set to `false`
+* Role upgrade: a regular user's already issued session gets `200` as soon as `isAdmin` is set to `true`
+
+The role-change tests reuse one cookie for both requests, so the only thing that changes between them is the role in the database. A controlled experiment that cached the role per session token (the same effect as storing the role inside the token) made both tests fail while the five older RBAC tests still passed.
 
 Test file:
 
@@ -404,7 +408,46 @@ tests/security/rbac.spec.ts
 
 Result:
 
-**5 passed**
+**7 passed**
+
+---
+
+### 9. Nested Object References (Cross-User IDOR)
+
+`GET /api/users/{userId}/orders/{orderId}` exposes an order under its owner. Nested routes need two checks: the parent (`userId`) must be the session user, **and** the child (`orderId`) must belong to that parent. Checking only the parent lets an attacker put another user's order ID under their own user ID:
+
+```text
+Bob → /api/users/test-bob/orders/1   (Order #1 belongs to Alice)
+```
+
+The vulnerable version returned `200` with Alice's order. The fix scopes the lookup to the parent (`where({ id: orderId, userId })`), so an order that exists but belongs to someone else returns the same `404` as an order that does not exist. Sequential order IDs therefore cannot be used to learn which orders exist.
+
+Expected behavior:
+
+```text
+Alice → /api/users/test-alice/orders/1   → 200 OK
+Bob   → /api/users/test-bob/orders/1     → 404 Not Found (same body as a missing order)
+Bob   → /api/users/test-alice/orders/1   → 403 Forbidden
+Bob   → /api/users/test-alice/orders/3   → 403 Forbidden (his own order under Alice's path)
+```
+
+Automated coverage includes:
+
+* Owner reads their own order through their own path
+* Foreign order nested under the attacker's own user ID
+* Foreign order is indistinguishable from a missing order (status and body)
+* Another user's ID as the parent, for their order and for the attacker's own order
+* Missing session (`401`) and invalid order ID (`400`)
+
+Test file:
+
+```text
+tests/security/nested-idor.spec.ts
+```
+
+Result:
+
+**7 passed**
 
 ---
 
@@ -424,24 +467,25 @@ Current coverage:
 | Race Condition               |      3 | PASS        |
 | Mass Assignment              |      9 | PASS        |
 | Sensitive Data Exposure      |      9 | PASS        |
-| RBAC / Privilege Escalation  |      5 | PASS        |
+| RBAC / Privilege Escalation  |      7 | PASS        |
+| Nested Object References     |      7 | PASS        |
 | Findings error handling      |      1 | PASS        |
-| **Total**                    | **58** | **58 PASS** |
+| **Total**                    | **67** | **67 PASS** |
 
-Run the complete suite (58 tests):
+Run the complete suite (67 tests):
 
 ```bash
 npx playwright test
 ```
 
-`npx playwright test tests/security` runs only the 57 tests in the security directory. The findings error-handling test lives in `tests/` and is skipped by that narrower command.
+`npx playwright test tests/security` runs only the 66 tests in the security directory. The findings error-handling test lives in `tests/` and is skipped by that narrower command.
 
 Latest confirmed execution:
 
 ```text
-Running 58 tests using 6 workers
+Running 67 tests using 5 workers
 
-58 passed (19.4s)
+67 passed (7.6s)
 0 failed
 ```
 
@@ -531,6 +575,12 @@ Generated Allure artifacts are excluded from Git through `.gitignore`. Committed
 | RBAC               | Admin lists users                      | `200 OK`, no passwords   | ✅         |
 | RBAC               | Valid session for a deleted user       | `401 Unauthorized`       | ✅         |
 | RBAC               | Mass-assign `isAdmin` then call admin  | `403 Forbidden`          | ✅         |
+| RBAC               | Admin downgraded, same session reused  | `403 Forbidden`          | ✅         |
+| RBAC               | User upgraded, same session reused     | `200 OK`                 | ✅         |
+| Nested IDOR        | Own order under own user path          | `200 OK`                 | ✅         |
+| Nested IDOR        | Foreign order under own user path      | `404`, same as missing order | ✅     |
+| Nested IDOR        | Another user's ID as the parent        | `403 Forbidden`          | ✅         |
+| Nested IDOR        | Missing session / invalid order ID     | `401` / `400`            | ✅         |
 | Error Handling     | Finding creation fails internally      | Generic `500`, no details | ✅        |
 
 ---
@@ -591,7 +641,7 @@ Start Next.js
         ↓
 Probe API Routes (unauthenticated requests must return 401)
         ↓
-Run Security Tests (58)
+Run Security Tests (67)
         ↓
 Generate Allure Report
         ↓
@@ -631,6 +681,7 @@ The security suite is intended to act as a regression gate against security-rela
 * Mass Assignment
 * Sensitive Data Exposure
 * Role-based Access Control / Privilege Escalation
+* Nested Object References (cross-user IDOR)
 
 ### Reporting
 
@@ -668,7 +719,10 @@ qa-security-lab/
 │   │       │   └── redeem/
 │   │       ├── findings/
 │   │       ├── users/
-│   │       │   └── profile/
+│   │       │   ├── profile/
+│   │       │   └── [userId]/
+│   │       │       └── orders/
+│   │       │           └── [orderId]/
 │   │       ├── orders/
 │   │       │   └── [id]/
 │   │       └── redirect/
@@ -698,6 +752,7 @@ qa-security-lab/
 │       ├── idor.spec.ts
 │       ├── open-redirect.spec.ts
 │       ├── mass-assignment.spec.ts
+│       ├── nested-idor.spec.ts
 │       ├── race-condition.spec.ts
 │       ├── rbac.spec.ts
 │       ├── rate-limit.spec.ts
@@ -795,8 +850,8 @@ http://localhost:3000
 ### 7. Run security tests
 
 ```bash
-npm test                    # all 58 tests
-npm run test:security       # only the 57 tests in tests/security
+npm test                    # all 67 tests
+npm run test:security       # only the 66 tests in tests/security
 ```
 
 ### 8. Generate Allure report
