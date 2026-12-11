@@ -141,3 +141,49 @@ test("does not grant admin access after a mass-assignment attempt", async ({
 
     expect(databaseResult.rows[0].isAdmin).toBe(false);
 });
+
+test("revokes admin access on an already issued session after a role downgrade", async ({
+    request,
+}) => {
+    // Issue the session once and reuse the same cookie for both requests,
+    // so the only thing that changes between them is the role in the database.
+    const headers = sessionHeaders(adminId);
+
+    const beforeDowngrade = await request.get("/api/admin/users", { headers });
+
+    expect(beforeDowngrade.status()).toBe(200);
+
+    await pool.query(
+        `UPDATE "User" SET "isAdmin" = false WHERE "id" = $1`,
+        [adminId]
+    );
+
+    const afterDowngrade = await request.get("/api/admin/users", { headers });
+
+    expect(
+        afterDowngrade.status(),
+        "A downgraded admin kept admin access with a token issued before the downgrade"
+    ).toBe(403);
+    await expect(afterDowngrade.json()).resolves.toEqual({
+        error: "Admin access required",
+    });
+});
+
+test("grants admin access on an already issued session after a role upgrade", async ({
+    request,
+}) => {
+    const headers = sessionHeaders(userId);
+
+    const beforeUpgrade = await request.get("/api/admin/users", { headers });
+
+    expect(beforeUpgrade.status()).toBe(403);
+
+    await pool.query(
+        `UPDATE "User" SET "isAdmin" = true WHERE "id" = $1`,
+        [userId]
+    );
+
+    const afterUpgrade = await request.get("/api/admin/users", { headers });
+
+    expect(afterUpgrade.status()).toBe(200);
+});
