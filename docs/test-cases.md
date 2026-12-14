@@ -15,11 +15,18 @@ Automated test references are included for traceability.
 | TC-IDOR-004 | Request without a session | Request is rejected | Critical | `tests/security/idor.spec.ts` |
 | TC-IDOR-005 | Forged X-User-ID header | Header manipulation does not grant access | Critical | `tests/security/idor.spec.ts` |
 | TC-IDOR-006 | Invalid order ID | HTTP 400; invalid resource identifier is rejected | Medium | `tests/security/idor.spec.ts` |
+| TC-NIDOR-001 | Alice reads her own order through `/api/users/{her id}/orders/{order}` | Request is authorized (200) | High | `tests/security/nested-idor.spec.ts` |
+| TC-NIDOR-002 | Bob nests Alice's order ID under his own user ID | HTTP 404; no order fields returned | Critical | `tests/security/nested-idor.spec.ts` |
+| TC-NIDOR-003 | Compare a foreign order and a missing order under Bob's own path | Same status and body; order existence is not revealed | High | `tests/security/nested-idor.spec.ts` |
+| TC-NIDOR-004 | Bob uses Alice's user ID as the parent (for her order and for his own) | HTTP 403 | Critical | `tests/security/nested-idor.spec.ts` |
+| TC-NIDOR-005 | Nested request without a session, or with an invalid order ID | HTTP 401 / HTTP 400 | Medium | `tests/security/nested-idor.spec.ts` |
 | TC-RBAC-001 | Unauthenticated request to protected endpoint | Access is denied | Critical | `tests/security/rbac.spec.ts` |
 | TC-RBAC-002 | Regular user accesses admin endpoint | Access is denied | Critical | `tests/security/rbac.spec.ts` |
 | TC-RBAC-003 | Admin accesses admin endpoint | Access is allowed | High | `tests/security/rbac.spec.ts` |
 | TC-RBAC-004 | Session belongs to a deleted user | Access is rejected | High | `tests/security/rbac.spec.ts` |
 | TC-RBAC-005 | Mass-assignment attempt to gain admin access | Admin privileges are not granted | Critical | `tests/security/rbac.spec.ts` |
+| TC-RBAC-006 | Admin is downgraded while holding an issued session; same cookie reused | HTTP 403 immediately after the downgrade | Critical | `tests/security/rbac.spec.ts` |
+| TC-RBAC-007 | Regular user is upgraded while holding an issued session; same cookie reused | HTTP 200 immediately after the upgrade | Medium | `tests/security/rbac.spec.ts` |
 | TC-MA-001 | Attempt to modify protected fields | Protected fields cannot be changed without authorization | Critical | `tests/security/mass-assignment.spec.ts` |
 | TC-MA-002 | Update name without protected fields | Valid profile update is allowed | Medium | `tests/security/mass-assignment.spec.ts` |
 | TC-MA-003 | Alice updates Bob's profile by forging userId | Cross-user update is denied | Critical | `tests/security/mass-assignment.spec.ts` |
@@ -64,10 +71,10 @@ Automated test references are included for traceability.
 | Test framework | Playwright |
 | Test type | API security testing |
 | Evidence sources | Playwright output and Allure report (`docs/screenshots/`) |
-| Last execution | 2026-10-19, local environment |
-| Result | 58 passed, 0 failed, 0 skipped (19.4s) |
+| Last execution | 2026-12-11, local environment |
+| Result | 67 passed, 0 failed, 0 skipped (7.6s) |
 
-The test cases above group the 58 automated tests that passed in that run
+The test cases above group the 67 automated tests that passed in that run
 (some rows cover several closely related tests). Related documents:
 [IDOR regression proof](idor-regression-proof.md) and the
 [Security Test Report](../SECURITY-TEST-REPORT.md).
